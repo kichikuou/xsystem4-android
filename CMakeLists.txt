@@ -8,6 +8,11 @@ endif()
 project(xsystem4-android)
 
 include(ExternalProject)
+include(ProcessorCount)
+ProcessorCount(NPROC)
+if(NPROC EQUAL 0)
+  set(NPROC 1)
+endif()
 
 set(stagingDir ${CMAKE_CURRENT_BINARY_DIR}/stage)
 set(androidProjectDir ${CMAKE_CURRENT_LIST_DIR}/project)
@@ -128,6 +133,70 @@ ExternalProject_Add(
              -DLIBDEFLATE_BUILD_GZIP=OFF
 )
 
+if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+  set(FFMPEG_ARCH aarch64)
+  set(FFMPEG_EXTRA_CONFIGURE_ARGS)
+elseif(CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a")
+  set(FFMPEG_ARCH arm)
+  set(FFMPEG_EXTRA_CONFIGURE_ARGS --cpu=armv7-a --enable-neon)
+elseif(CMAKE_ANDROID_ARCH_ABI STREQUAL "x86_64")
+  set(FFMPEG_ARCH x86_64)
+  # Avoid requiring nasm/yasm for x86_64 builds.
+  set(FFMPEG_EXTRA_CONFIGURE_ARGS --disable-x86asm)
+else()
+  message(FATAL_ERROR "Unsupported ABI: ${CMAKE_ANDROID_ARCH_ABI}")
+endif()
+
+ExternalProject_Add(
+  ffmpeg
+  URL https://ffmpeg.org/releases/ffmpeg-7.1.2.tar.xz
+  URL_HASH SHA256=089bc60fb59d6aecc5d994ff530fd0dcb3ee39aa55867849a2bbc4e555f9c304
+  CONFIGURE_COMMAND <SOURCE_DIR>/configure
+    --prefix=${stagingDir}
+    --enable-cross-compile
+    --target-os=android
+    --arch=${FFMPEG_ARCH}
+    ${FFMPEG_EXTRA_CONFIGURE_ARGS}
+    --cc=${TARGET_CC}
+    --ar=${CMAKE_AR}
+    --ranlib=${CMAKE_RANLIB}
+    --nm=${CMAKE_NM}
+    --strip=${CMAKE_STRIP}
+    --enable-pic
+    # Hide FFmpeg symbols so AArch64 NEON assembly PC-relative relocations
+    # (R_AARCH64_ADR_PREL_PG_HI21) link cleanly into libxsystem4.so.
+    --extra-cflags=-fvisibility=hidden
+    --enable-static
+    --disable-shared
+    --disable-programs
+    --disable-doc
+    --disable-debug
+    --disable-network
+    --disable-autodetect
+    --disable-avdevice
+    --disable-avfilter
+    --disable-swresample
+    --disable-postproc
+    --disable-everything
+    --enable-decoder=mpegvideo
+    --enable-decoder=mpeg1video
+    --enable-decoder=mpeg2video
+    --enable-decoder=mp2
+    --enable-parser=mpegaudio
+    --enable-parser=mpegvideo
+    --enable-demuxer=mpegps
+    --enable-demuxer=mpegts
+    --enable-demuxer=mpegtsraw
+    --enable-demuxer=mpegvideo
+    --enable-decoder=vc1
+    --enable-decoder=wmapro
+    --enable-parser=vc1
+    --enable-demuxer=asf
+    --enable-protocol=file
+  BUILD_COMMAND make -j${NPROC}
+  INSTALL_COMMAND make install
+)
+
 ExternalProject_Add_StepDependencies(libsndfile configure libvorbis)
 
 ExternalProject_Add(
@@ -139,7 +208,7 @@ ExternalProject_Add(
 )
 
 ExternalProject_Add_StepDependencies(xsystem4 configure
-  libjpeg-turbo libwebp libpng libffi libsndfile libdeflate)
+  libjpeg-turbo libwebp libpng libffi libsndfile libdeflate ffmpeg)
 
 
 install(

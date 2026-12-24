@@ -12,6 +12,7 @@ cp ${build_dir}/libpng-prefix/src/libpng/LICENSE ${dest_dir}/libpng
 cp ${build_dir}/libffi-prefix/src/libffi/LICENSE ${dest_dir}/libffi
 cp ${build_dir}/libsndfile-prefix/src/libsndfile/COPYING ${dest_dir}/libsndfile
 cp ${build_dir}/libdeflate-prefix/src/libdeflate/COPYING ${dest_dir}/libdeflate
+cp ${build_dir}/ffmpeg-prefix/src/ffmpeg/COPYING.LGPLv2.1 ${dest_dir}/ffmpeg
 
 xsystem4_deps_dir=${build_dir}/xsystem4-prefix/src/xsystem4-build/_deps
 cp ${xsystem4_deps_dir}/cglm-src/LICENSE ${dest_dir}/cglm
