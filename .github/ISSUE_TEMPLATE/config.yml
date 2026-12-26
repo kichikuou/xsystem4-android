@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Game Compatibility Table
+    url: https://github.com/nunuhara/xsystem4/blob/master/game_compatibility.md
+    about: Check whether your game is supported. Please do not report issues for games listed as "Unsupported".
+  - name: Upstream Nightly Builds (nunuhara/xsystem4)
+    url: https://github.com/nunuhara/xsystem4/releases/tag/nightly
+    about: Test your issue on the latest upstream nightly build first to check whether it is Android-specific.
+  - name: Report an Engine Bug (nunuhara/xsystem4)
+    url: https://github.com/nunuhara/xsystem4/issues
+    about: If the issue also occurs in the upstream nightly build, please report it to nunuhara/xsystem4 instead.
