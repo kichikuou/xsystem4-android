@@ -1,0 +1,1299 @@
+From 103bdc25af10851463d727c3b65bb13b1cfee399 Mon Sep 17 00:00:00 2001
+From: Rance03 port <rance03@localhost>
+Date: Sun, 27 Dec 2026 02:04:51 -0300
+Subject: [PATCH] Add PartsEngine functions and .pactex activity support used
+ by Rance 03
+
+- Load .pactex (EX based) activity files
+- Export layer, activity and text functions under their Rance 03 names
+- Add alpha blending text/CG construction commands
+- Add Clipboard and InstallInfo libraries, HTTPDownloader stubs
+- Fail gracefully when a cut CG is missing
+
+Rance 03 does not run: its script verifies a value supplied by the
+original executable at startup.
+---
+ CMakeLists.txt                 |   2 +
+ include/gfx/gfx.h              |   1 +
+ include/parts.h                |   9 +
+ src/draw.c                     |  19 ++
+ src/ffi.c                      |   4 +
+ src/hll/ChipmunkSpriteEngine.c |  11 +-
+ src/hll/Clipboard.c            |  45 +++
+ src/hll/HTTPDownloader.c       |  26 +-
+ src/hll/InstallInfo.c          |  25 ++
+ src/hll/PartsEngine.c          |  91 ++++++-
+ src/hll/SystemService.c        |   9 +-
+ src/meson.build                |   2 +
+ src/parts/activity.c           | 484 ++++++++++++++++++++++++++++++++-
+ src/parts/construction.c       |  83 ++++--
+ src/parts/debug.c              |  15 +
+ src/parts/parts_internal.h     |   5 +-
+ src/parts/save.c               |   6 +
+ src/text.c                     |   2 +-
+ 18 files changed, 794 insertions(+), 45 deletions(-)
+ create mode 100644 src/hll/Clipboard.c
+ create mode 100644 src/hll/InstallInfo.c
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b70a105..b51f1d7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -134,6 +134,7 @@ target_sources(xsystem4 PRIVATE
+   src/hll/CharSpriteManager.c
+   src/hll/ChipmunkSpriteEngine.c
+   src/hll/ChrLoader.c
++  src/hll/Clipboard.c
+   src/hll/CommonSystemData.c
+   src/hll/Confirm.c
+   src/hll/Confirm2.c
+@@ -167,6 +168,7 @@ target_sources(xsystem4 PRIVATE
+   src/hll/IbisInputEngine.c
+   src/hll/InputDevice.c
+   src/hll/InputString.c
++  src/hll/InstallInfo.c
+   src/hll/KiwiSoundEngine.c
+   src/hll/LoadCG.c
+   src/hll/MADLoader.c
+diff --git a/include/gfx/gfx.h b/include/gfx/gfx.h
+index 3ae2abc..df8cc67 100644
+--- a/include/gfx/gfx.h
++++ b/include/gfx/gfx.h
+@@ -162,6 +162,7 @@ void gfx_copy_stretch(struct texture *dst, int dx, int dy, int dw, int dh, struc
+ void gfx_copy_stretch_amap(struct texture *dst, int dx, int dy, int dw, int dh, struct texture *src, int sx, int sy, int sw, int sh);
+ void gfx_copy_stretch_blend(struct texture *dst, int dx, int dy, int dw, int dh, struct texture *src, int sx, int sy, int sw, int sh, int a);
+ void gfx_copy_stretch_blend_screen(struct texture *dst, int dx, int dy, int dw, int dh, struct texture *src, int sx, int sy, int sw, int sh);
++void gfx_copy_stretch_alpha_blend(Texture *dst, int dx, int dy, int dw, int dh, Texture *src, int sx, int sy, int sw, int sh);
+ void gfx_copy_stretch_blend_amap(struct texture *dst, int dx, int dy, int dw, int dh, struct texture *src, int sx, int sy, int sw, int sh);
+ void gfx_copy_stretch_blend_amap_alpha(struct texture *dst, int dx, int dy, int dw, int dh, struct texture *src, int sx, int sy, int sw, int sh, int a);
+ void gfx_copy_rot_zoom(Texture *dst, Texture *src, int sx, int sy, int w, int h, float rotate, float mag);
+diff --git a/include/parts.h b/include/parts.h
+index f98bc06..ea36a7f 100644
+--- a/include/parts.h
++++ b/include/parts.h
+@@ -175,6 +175,11 @@ enum parts_cp_command_type {
+ 	PARTS_CP_CMD_ADD_FILTER = 16,
+ 	PARTS_CP_CMD_MUL_FILTER = 17,
+ 	PARTS_CP_CMD_DRAW_LINE = 18,
++	// Rance 03
++	PARTS_CP_CMD_CUT_CG_ALPHA_BLEND = 19,
++	PARTS_CP_CMD_CUT_CG_SCALE_ALPHA_BLEND = 20,
++	PARTS_CP_CMD_CUT_CG_ONLY_ALPHA = 21,
++	PARTS_CP_CMD_CUT_CG_SCALE_ONLY_ALPHA = 22,
+ };
+ 
+ struct parts_cp_command {
+@@ -226,6 +231,10 @@ bool PE_AddDrawTextToPartsConstructionProcess(int parts_no, int x, int y, struct
+ 		int type, int size, int r, int g, int b, float bold_weight,
+ 		int edge_r, int edge_g, int edge_b, float edge_weight,
+ 		int char_space, int line_space, int state);
++bool PE_AddAlphaBlendTextToPartsConstructionProcess(int parts_no, int x, int y, struct string *text,
++		int type, int size, int r, int g, int b, float bold_weight,
++		int edge_r, int edge_g, int edge_b, float edge_weight,
++		int char_space, int line_space, int state);
+ bool PE_Parts_AddDrawTextToPartsConstructionProcess2(int parts_no, int x, int y,
+ 		struct string *text, int type, int size, int r, int g, int b,
+ 		float bold_weight, int edge_r, int edge_g, int edge_b, float edge_weight,
+diff --git a/src/draw.c b/src/draw.c
+index 0015c37..abc9ec3 100644
+--- a/src/draw.c
++++ b/src/draw.c
+@@ -727,6 +727,25 @@ void gfx_copy_stretch_blend_amap(struct texture *dst, int dx, int dy, int dw, in
+ 	restore_blend_mode();
+ }
+ 
++/*
++ * Composite src over dst, accumulating the alpha of both images. Unlike
++ * gfx_copy_stretch_blend_amap, this works when dst is (partly) transparent.
++ */
++void gfx_copy_stretch_alpha_blend(Texture *dst, int dx, int dy, int dw, int dh, Texture *src, int sx, int sy, int sw, int sh)
++{
++	struct copy_data data = STRETCH_DATA(dx, dy, dw, dh, sx, sy, sw, sh);
++
++	// Replace the (invisible) color of transparent pixels, so that it does not
++	// bleed into the result of the second pass.
++	glBlendFuncSeparate(GL_ONE_MINUS_DST_ALPHA, GL_DST_ALPHA, GL_ZERO, GL_ONE);
++	run_copy_shader(&copy_shader.s, dst, src, &data);
++
++	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++	run_copy_shader(&copy_shader.s, dst, src, &data);
++
++	restore_blend_mode();
++}
++
+ void gfx_copy_stretch_blend_amap_alpha(struct texture *dst, int dx, int dy, int dw, int dh, struct texture *src, int sx, int sy, int sw, int sh, int a)
+ {
+ 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+diff --git a/src/ffi.c b/src/ffi.c
+index 49ab36e..b5dc82c 100644
+--- a/src/ffi.c
++++ b/src/ffi.c
+@@ -431,6 +431,7 @@ extern struct static_library lib_CalcTable;
+ extern struct static_library lib_CGManager;
+ extern struct static_library lib_ChipmunkSpriteEngine;
+ extern struct static_library lib_ChrLoader;
++extern struct static_library lib_Clipboard;
+ extern struct static_library lib_CommonSystemData;
+ extern struct static_library lib_Confirm;
+ extern struct static_library lib_Confirm2;
+@@ -468,6 +469,7 @@ extern struct static_library lib_HTTPDownloader;
+ extern struct static_library lib_IbisInputEngine;
+ extern struct static_library lib_InputDevice;
+ extern struct static_library lib_InputString;
++extern struct static_library lib_InstallInfo;
+ extern struct static_library lib_KiwiSoundEngine;
+ extern struct static_library lib_LoadCG;
+ extern struct static_library lib_MADLoader;
+@@ -556,6 +558,7 @@ static struct static_library *static_libraries[] = {
+ 	&lib_CGManager,
+ 	&lib_ChipmunkSpriteEngine,
+ 	&lib_ChrLoader,
++	&lib_Clipboard,
+ 	&lib_CommonSystemData,
+ 	&lib_Confirm,
+ 	&lib_Confirm2,
+@@ -593,6 +596,7 @@ static struct static_library *static_libraries[] = {
+ 	&lib_IbisInputEngine,
+ 	&lib_InputDevice,
+ 	&lib_InputString,
++	&lib_InstallInfo,
+ 	&lib_KiwiSoundEngine,
+ 	&lib_LoadCG,
+ 	&lib_MADLoader,
+diff --git a/src/hll/ChipmunkSpriteEngine.c b/src/hll/ChipmunkSpriteEngine.c
+index 4ed5f89..e59a64c 100644
+--- a/src/hll/ChipmunkSpriteEngine.c
++++ b/src/hll/ChipmunkSpriteEngine.c
+@@ -31,6 +31,10 @@
+ #include "hll.h"
+ #include "plugin.h"
+ 
++HLL_QUIET_UNIMPLEMENTED(0, int, ChipmunkSpriteEngine, Debug_GetCurrentAllocatedMemorySize);
++HLL_QUIET_UNIMPLEMENTED(0, int, ChipmunkSpriteEngine, Debug_GetMaxAllocatedMemorySize);
++HLL_QUIET_UNIMPLEMENTED(0, int, ChipmunkSpriteEngine, Debug_GetFillRate);
++HLL_QUIET_UNIMPLEMENTED( , void, ChipmunkSpriteEngine, SYSTEM_SetConfigFrameSkipAllWhileMessageSkip, bool on);
+ static void ChipmunkSpriteEngine_PreLink(void);
+ 
+ static void ChipmunkSpriteEngine_ModuleFini(void)
+@@ -296,6 +300,7 @@ static bool ChipmunkSpriteEngine_SP_IsSuspend(int sp_no)
+ //static void ChipmunkSpriteEngine_ReleaseCombinedTexture(void);
+ 
+ HLL_LIBRARY(ChipmunkSpriteEngine,
++	    HLL_EXPORT(SYSTEM_SetConfigFrameSkipAllWhileMessageSkip, ChipmunkSpriteEngine_SYSTEM_SetConfigFrameSkipAllWhileMessageSkip),
+ 	    HLL_EXPORT(_PreLink, ChipmunkSpriteEngine_PreLink),
+ 	    HLL_EXPORT(_ModuleFini, ChipmunkSpriteEngine_ModuleFini),
+ 	    HLL_EXPORT(Init, ChipmunkSpriteEngine_Init),
+@@ -423,9 +428,9 @@ HLL_LIBRARY(ChipmunkSpriteEngine,
+ 	    HLL_EXPORT(SYSTEM_GetConfigFrameSkipWhileMessageSkip, StoatSpriteEngine_SYSTEM_GetConfigFrameSkipWhileMessageSkip),
+ 	    HLL_EXPORT(SYSTEM_SetInvalidateFrameSkipWhileMessageSkip, StoatSpriteEngine_SYSTEM_SetInvalidateFrameSkipWhileMessageSkip),
+ 	    HLL_EXPORT(SYSTEM_GetInvalidateFrameSkipWhileMessageSkip, StoatSpriteEngine_SYSTEM_GetInvalidateFrameSkipWhileMessageSkip),
+-	    HLL_TODO_EXPORT(Debug_GetCurrentAllocatedMemorySize, StoatSpriteEngine_Debug_GetCurrentAllocatedMemorySize),
+-	    HLL_TODO_EXPORT(Debug_GetMaxAllocatedMemorySize, StoatSpriteEngine_Debug_GetMaxAllocatedMemorySize),
+-	    HLL_TODO_EXPORT(Debug_GetFillRate, StoatSpriteEngine_Debug_GetFillRate),
++	    HLL_EXPORT(Debug_GetCurrentAllocatedMemorySize, ChipmunkSpriteEngine_Debug_GetCurrentAllocatedMemorySize),
++	    HLL_EXPORT(Debug_GetMaxAllocatedMemorySize, ChipmunkSpriteEngine_Debug_GetMaxAllocatedMemorySize),
++	    HLL_EXPORT(Debug_GetFillRate, ChipmunkSpriteEngine_Debug_GetFillRate),
+ 	    HLL_TODO_EXPORT(MUSIC_ReloadParam, StoatSpriteEngine_MUSIC_ReloadParam),
+ 	    HLL_EXPORT(SP_Suspend, ChipmunkSpriteEngine_SP_Suspend),
+ 	    HLL_EXPORT(SP_Resume, ChipmunkSpriteEngine_SP_Resume),
+diff --git a/src/hll/Clipboard.c b/src/hll/Clipboard.c
+new file mode 100644
+index 0000000..6b5d4e0
+--- /dev/null
++++ b/src/hll/Clipboard.c
+@@ -0,0 +1,45 @@
++/* Copyright (C) 2026 xsystem4 contributors
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://gnu.org/licenses/>.
++ */
++
++#include <SDL.h>
++
++#include "system4/string.h"
++#include "system4/utfsjis.h"
++
++#include "hll.h"
++
++static void Clipboard_SetText(struct string *text)
++{
++	char *u = sjis2utf(text->text, text->size);
++	SDL_SetClipboardText(u);
++	free(u);
++}
++
++static void Clipboard_GetText(struct string **text)
++{
++	char *u = SDL_GetClipboardText();
++	char *s = utf2sjis(u ? u : "", 0);
++	if (*text)
++		free_string(*text);
++	*text = cstr_to_string(s);
++	free(s);
++	SDL_free(u);
++}
++
++HLL_LIBRARY(Clipboard,
++	    HLL_EXPORT(SetText, Clipboard_SetText),
++	    HLL_EXPORT(GetText, Clipboard_GetText)
++	    );
+diff --git a/src/hll/HTTPDownloader.c b/src/hll/HTTPDownloader.c
+index c479d96..929adbd 100644
+--- a/src/hll/HTTPDownloader.c
++++ b/src/hll/HTTPDownloader.c
+@@ -18,18 +18,26 @@
+ 
+ HLL_WARN_UNIMPLEMENTED(false, bool, HTTPDownloader, Get, struct string *pIURL);
+ HLL_WARN_UNIMPLEMENTED(false, bool, HTTPDownloader, Post, struct string *pIURL, struct string *pIParam);
+-//bool HTTPDownloader_IsRun(void);
+-//void HTTPDownloader_Stop(void);
+-//int HTTPDownloader_GetReadSize(void);
+-//bool HTTPDownloader_ReadString(struct string **pIString);
++HLL_QUIET_UNIMPLEMENTED(false, bool, HTTPDownloader, IsRun);
++HLL_QUIET_UNIMPLEMENTED( , void, HTTPDownloader, Stop);
++HLL_QUIET_UNIMPLEMENTED(0, int, HTTPDownloader, GetReadSize);
++HLL_WARN_UNIMPLEMENTED(false, bool, HTTPDownloader, ReadString, struct string **pIString);
+ //bool HTTPDownloader_ReadStringUTF8ToSJIS(struct string **pIString);
++HLL_WARN_UNIMPLEMENTED(false, bool, HTTPDownloader, UTF8ToSJIS, struct string **pIString);
++HLL_WARN_UNIMPLEMENTED(false, bool, HTTPDownloader, SJISToUTF8, struct string **pIString);
++HLL_WARN_UNIMPLEMENTED(false, bool, HTTPDownloader, EncodeString, struct string **pIString);
++HLL_WARN_UNIMPLEMENTED(false, bool, HTTPDownloader, DecodeString, struct string **pIString);
+ 
+ HLL_LIBRARY(HTTPDownloader,
+ 	    HLL_EXPORT(Get, HTTPDownloader_Get),
+ 	    HLL_EXPORT(Post, HTTPDownloader_Post),
+-	    HLL_TODO_EXPORT(IsRun, HTTPDownloader_IsRun),
+-	    HLL_TODO_EXPORT(Stop, HTTPDownloader_Stop),
+-	    HLL_TODO_EXPORT(GetReadSize, HTTPDownloader_GetReadSize),
+-	    HLL_TODO_EXPORT(ReadString, HTTPDownloader_ReadString),
+-	    HLL_TODO_EXPORT(ReadStringUTF8ToSJIS, HTTPDownloader_ReadStringUTF8ToSJIS)
++	    HLL_EXPORT(IsRun, HTTPDownloader_IsRun),
++	    HLL_EXPORT(Stop, HTTPDownloader_Stop),
++	    HLL_EXPORT(GetReadSize, HTTPDownloader_GetReadSize),
++	    HLL_EXPORT(ReadString, HTTPDownloader_ReadString),
++	    HLL_TODO_EXPORT(ReadStringUTF8ToSJIS, HTTPDownloader_ReadStringUTF8ToSJIS),
++	    HLL_EXPORT(UTF8ToSJIS, HTTPDownloader_UTF8ToSJIS),
++	    HLL_EXPORT(SJISToUTF8, HTTPDownloader_SJISToUTF8),
++	    HLL_EXPORT(EncodeString, HTTPDownloader_EncodeString),
++	    HLL_EXPORT(DecodeString, HTTPDownloader_DecodeString)
+ 	    );
+diff --git a/src/hll/InstallInfo.c b/src/hll/InstallInfo.c
+new file mode 100644
+index 0000000..843feb4
+--- /dev/null
++++ b/src/hll/InstallInfo.c
+@@ -0,0 +1,25 @@
++/* Copyright (C) 2026 xsystem4 contributors
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://gnu.org/licenses/>.
++ */
++
++#include "hll.h"
++
++HLL_WARN_UNIMPLEMENTED(false, bool, InstallInfo, IsInstalledGame, struct string *game_name);
++HLL_QUIET_UNIMPLEMENTED(0, int, InstallInfo, GetInstallMediaType);
++
++HLL_LIBRARY(InstallInfo,
++	    HLL_EXPORT(IsInstalledGame, InstallInfo_IsInstalledGame),
++	    HLL_EXPORT(GetInstallMediaType, InstallInfo_GetInstallMediaType)
++	    );
+diff --git a/src/hll/PartsEngine.c b/src/hll/PartsEngine.c
+index 50b0c91..525cfa8 100644
+--- a/src/hll/PartsEngine.c
++++ b/src/hll/PartsEngine.c
+@@ -423,6 +423,62 @@ HLL_WARN_UNIMPLEMENTED(, void, PartsEngine, SetFocus, int Number);
+ HLL_WARN_UNIMPLEMENTED(, void, PartsEngine, Parts_SetTextUseVerticalHinting, int partsId,
+ 		bool useVerticalHinting, int state);
+ 
++/*
++ * Rance 03 exposes as named functions the operations that are accessed through
++ * PartsFunc in other games.
++ */
++
++// Layers are identified by their index in the controller stack.
++static int PartsEngine_GetControllerIndex(int id)
++{
++	return id;
++}
++
++static int PartsEngine_GetControllerID(int index)
++{
++	return index;
++}
++
++// Returns the parts that has the input focus. Focus is not implemented.
++HLL_QUIET_UNIMPLEMENTED(0, int, PartsEngine, GetActiveParts);
++
++// Only used by the built-in activity editor.
++HLL_WARN_UNIMPLEMENTED(false, bool, PartsEngine, LoadActivityEXText,
++		struct string *name, struct string *text);
++
++static bool PartsEngine_GetActivityParts(int index, struct string *name,
++		struct string **parts_name, int *number)
++{
++	return PE_activity_get_parts(name, index, parts_name, number);
++}
++
++static void PartsEngine_GetActivityPartsName(struct string **out, struct string *name, int number)
++{
++	PE_activity_get_parts_name(name, number, out);
++}
++
++static void PartsEngine_GetActivityIntentDataDestination(struct string **out, int index,
++		struct string *name, struct string *parts_name)
++{
++	PE_activity_get_intent_data_destination(name, parts_name, index, out);
++}
++
++static void PartsEngine_AddChild(int parts_no, int child_no)
++{
++	PE_SetParentPartsNumber(child_no, parts_no);
++}
++
++static void PartsEngine_AddPartsConstructionProcess(struct page **array_int,
++		struct page **array_float, struct page **array_string)
++{
++	if (!*array_int || (*array_int)->nr_vars < 32
++			|| !*array_float || (*array_float)->nr_vars < 2
++			|| !*array_string || (*array_string)->nr_vars < 2)
++		VM_ERROR("Invalid arguments");
++	PartsEngine_add_construction_process((*array_int)->values,
++			(*array_float)->values, (*array_string)->values);
++}
++
+ static void PartsEngine_PreLink(void);
+ 
+ HLL_LIBRARY(PartsEngine,
+@@ -946,7 +1002,7 @@ HLL_LIBRARY(PartsEngine,
+ 	    HLL_TODO_EXPORT(SaveParts, PartsEngine_SaveParts),
+ 	    HLL_TODO_EXPORT(LoadParts, PartsEngine_LoadParts),
+ 	    // Evenicle
+-	    HLL_TODO_EXPORT(GetActiveParts, PartsEngine_GetActiveParts),
++	    HLL_EXPORT(GetActiveParts, PartsEngine_GetActiveParts),
+ 	    HLL_EXPORT(SetClickMissSoundName, PE_SetClickMissSoundName),
+ 	    HLL_TODO_EXPORT(GetClickMissSoundName, PartsEngine_GetClickMissSoundName),
+ 	    HLL_TODO_EXPORT(AddComponentMotionAddColor, PartsEngine_AddComponentMotionAddColor),
+@@ -1012,6 +1068,39 @@ HLL_LIBRARY(PartsEngine,
+ 	    HLL_EXPORT(SetShowForBackScene, PE_SetShowForBackScene),
+ 	    HLL_EXPORT(SaveBackScene, PE_SaveBackScene),
+ 	    HLL_EXPORT(LoadBackScene, PE_LoadBackScene),
++	    // Rance 03
++	    HLL_EXPORT(SetActiveController, PE_set_active_controller),
++	    HLL_EXPORT(GetActiveController, PE_get_active_controller),
++	    HLL_EXPORT(GetControllerIndex, PartsEngine_GetControllerIndex),
++	    HLL_EXPORT(GetControllerID, PartsEngine_GetControllerID),
++	    HLL_EXPORT(GetControllerLength, PE_get_nr_controllers),
++	    HLL_EXPORT(GetSystemOverlayController, PE_get_system_controller),
++	    HLL_EXPORT(PauseMotion, PE_PauseMotion),
++	    HLL_EXPORT(SetWantSaveBackScene, PE_parts_set_want_save),
++	    HLL_EXPORT(IsExistActivity, PE_activity_is_loaded),
++	    HLL_EXPORT(ReadActivityFile, PE_activity_read_file),
++	    HLL_EXPORT(IsExistActivityFile, PE_activity_is_exist_file),
++	    HLL_EXPORT(LoadActivityEXText, PartsEngine_LoadActivityEXText),
++	    HLL_EXPORT(NumofActivityParts, PE_activity_numof_parts),
++	    HLL_EXPORT(GetActivityParts, PartsEngine_GetActivityParts),
++	    HLL_EXPORT(IsExistActivityPartsByName, PE_activity_is_exist_parts_by_name),
++	    HLL_EXPORT(IsExistActivityPartsByNumber, PE_activity_is_exist_parts_by_number),
++	    HLL_EXPORT(GetActivityPartsNumber, PE_activity_get_parts_number),
++	    HLL_EXPORT(GetActivityPartsName, PartsEngine_GetActivityPartsName),
++	    HLL_EXPORT(IsExistActivityIntentData, PE_activity_is_exist_intent_data),
++	    HLL_EXPORT(NumofActivityIntentDataDestination, PE_activity_numof_intent_data_destination),
++	    HLL_EXPORT(GetActivityIntentDataDestination, PartsEngine_GetActivityIntentDataDestination),
++	    HLL_EXPORT(GetActivityIntentDataType, PE_activity_get_intent_data_type),
++	    HLL_EXPORT(NumofActivityEndKey, PE_activity_numof_end_key),
++	    HLL_EXPORT(GetActivityEndKey, PE_activity_get_end_key),
++	    HLL_EXPORT(GetComponentAbsoluteMaxPosZ, PE_parts_get_absolute_max_z),
++	    HLL_EXPORT(AddChild, PartsEngine_AddChild),
++	    HLL_EXPORT(GetPartsTextFontProperty, PE_GetFont),
++	    HLL_EXPORT(Parts_GetTextCharSpace, PE_GetTextCharSpace),
++	    HLL_EXPORT(Parts_GetTextLineSpace, PE_GetTextLineSpace),
++	    HLL_EXPORT(SetFlatFPSRate, PE_SetFlatUpdateSpeedRate),
++	    HLL_EXPORT(Parts_AddAlphaBlendTextToPartsConstructionProcess, PE_AddAlphaBlendTextToPartsConstructionProcess),
++	    HLL_EXPORT(AddPartsConstructionProcess, PartsEngine_AddPartsConstructionProcess),
+ 	    // Evenicle (EN)
+ 	    HLL_EXPORT(Parts_SetTextCharSpaceFloat, PE_SetTextCharSpaceFloat),
+ 	    HLL_EXPORT(Parts_SetTextXOffset, PE_SetTextXOffset),
+diff --git a/src/hll/SystemService.c b/src/hll/SystemService.c
+index 8bcbd92..dbe6e58 100644
+--- a/src/hll/SystemService.c
++++ b/src/hll/SystemService.c
+@@ -499,11 +499,11 @@ static void SystemService_OpenPlayingManual(void) {
+ 
+ //static bool SystemService_IsExistSystemMessage(void);
+ HLL_QUIET_UNIMPLEMENTED(false, bool, SystemService, IsExistSystemMessage);
+-//static bool SystemService_PopSystemMessage(int *message);
++HLL_QUIET_UNIMPLEMENTED(false, bool, SystemService, PopSystemMessage, int *message);
+ 
+ static void SystemService_RestrainScreensaver(void) { }
+ 
+-//static int SystemService_Debug_GetUseVideoMemorySize(void);
++HLL_QUIET_UNIMPLEMENTED(0, int, SystemService, Debug_GetUseVideoMemorySize);
+ 
+ // Rance 01
+ static void SystemService_Rance0123456789(struct string **text)
+@@ -569,6 +569,7 @@ HLL_LIBRARY(SystemService,
+ 	    HLL_EXPORT(SetMixerMute, mixer_set_mute),
+ 	    HLL_EXPORT(GetGameVersion, SystemService_GetGameVersion),
+ 	    HLL_EXPORT(GetGameName, SystemService_GetGameName),
++	    HLL_EXPORT(GetGameTitle, SystemService_GetGameName),
+ 	    HLL_EXPORT(AddURLMenu, SystemService_AddURLMenu),
+ 	    HLL_EXPORT(IsFullScreen, SystemService_IsFullScreen),
+ 	    HLL_EXPORT(ChangeNormalScreen, SystemService_ChangeNormalScreen),
+@@ -597,13 +598,13 @@ HLL_LIBRARY(SystemService,
+ 	    HLL_EXPORT(OpenPlayingManual, SystemService_OpenPlayingManual),
+ 	    HLL_EXPORT(IsExistPlayingManual, SystemService_IsExistPlayingManual),
+ 	    HLL_EXPORT(IsExistSystemMessage, SystemService_IsExistSystemMessage),
+-	    HLL_TODO_EXPORT(PopSystemMessage, SystemService_PopSystemMessage),
++	    HLL_EXPORT(PopSystemMessage, SystemService_PopSystemMessage),
+ 	    HLL_EXPORT(GetCPUInfo, SystemService_GetCPUInfo),
+ 	    HLL_EXPORT(GetMemoryInfo, SystemService_GetMemoryInfo),
+ 	    HLL_EXPORT(GetOSInfo, SystemService_GetOSInfo),
+ 	    HLL_EXPORT(GetScreenInfo, SystemService_GetScreenInfo),
+ 	    HLL_EXPORT(RestrainScreensaver, SystemService_RestrainScreensaver),
+-	    HLL_TODO_EXPORT(Debug_GetUseVideoMemorySize, SystemService_Debug_GetUseVideoMemorySize),
++	    HLL_EXPORT(Debug_GetUseVideoMemorySize, SystemService_Debug_GetUseVideoMemorySize),
+ 	    HLL_EXPORT(Rance0123456789, SystemService_Rance0123456789),
+ 	    HLL_EXPORT(XXXXX01XXXXXXXX, SystemService_XXXXX01XXXXXXXX),
+ 	    HLL_EXPORT(GetSystemBufferName, SystemService_GetSystemBufferName),
+diff --git a/src/meson.build b/src/meson.build
+index 1cb177d..51d697d 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -95,6 +95,7 @@ xsystem4 = [version_h,
+             'hll/CharSpriteManager.c',
+             'hll/ChipmunkSpriteEngine.c',
+             'hll/ChrLoader.c',
++            'hll/Clipboard.c',
+             'hll/CommonSystemData.c',
+             'hll/Confirm.c',
+             'hll/Confirm2.c',
+@@ -128,6 +129,7 @@ xsystem4 = [version_h,
+             'hll/IbisInputEngine.c',
+             'hll/InputDevice.c',
+             'hll/InputString.c',
++            'hll/InstallInfo.c',
+             'hll/KiwiSoundEngine.c',
+             'hll/LoadCG.c',
+             'hll/MADLoader.c',
+diff --git a/src/parts/activity.c b/src/parts/activity.c
+index e89b720..9745195 100644
+--- a/src/parts/activity.c
++++ b/src/parts/activity.c
+@@ -19,9 +19,11 @@
+ #include "system4.h"
+ #include "system4/archive.h"
+ #include "system4/buffer.h"
++#include "system4/ex.h"
+ #include "system4/hashtable.h"
+ #include "system4/little_endian.h"
+ #include "system4/string.h"
++#include "system4/utfsjis.h"
+ #include "system4/zlib.h"
+ 
+ #include "asset_manager.h"
+@@ -43,6 +45,7 @@ enum pact_component_type {
+ enum pact_sprite_type {
+ 	PACT_SPRITE_CG = 11,
+ 	PACT_SPRITE_TEXT = 13,
++	PACT_SPRITE_NUMERAL = 16,
+ 	PACT_SPRITE_RECT = 17,
+ 	PACT_SPRITE_CONSTRUCTION = 18,
+ 	PACT_SPRITE_FLAT = 20,
+@@ -97,7 +100,9 @@ struct activity_functions {
+ };
+ 
+ struct activity {
+-	uint8_t *image;  // owns the strings that the other fields point to
++	// Owner of the strings that the other fields point to.
++	uint8_t *image;  // .pact
++	struct ex *ex;   // .pactex
+ 	int nr_parts;
+ 	struct activity_part *parts;
+ 	int nr_intents;
+@@ -790,6 +795,8 @@ static void activity_free(struct activity *a)
+ 	free(a->functions);
+ 	free(a->end_keys);
+ 	free(a->image);
++	if (a->ex)
++		ex_free(a->ex);
+ 	free(a);
+ }
+ 
+@@ -817,6 +824,477 @@ static struct activity *activity_read_bytes(uint8_t *bytes, size_t size)
+ 	return a;
+ }
+ 
++/*
++ * Loader for .pactex files (Rance 03). These describe the same components as
++ * .pact files, but as an EX tree with Japanese keys instead of a packed binary.
++ */
++
++static struct ex_tree *pactex_child(struct ex_tree *tree, const char *utf8_key)
++{
++	if (!tree || tree->is_leaf)
++		return NULL;
++	char *key = utf2sjis(utf8_key, 0);
++	struct ex_tree *child = NULL;
++	for (unsigned i = 0; i < tree->nr_children; i++) {
++		if (!strcmp(tree->children[i].name->text, key)) {
++			child = &tree->children[i];
++			break;
++		}
++	}
++	free(key);
++	return child;
++}
++
++static struct ex_value *pactex_value(struct ex_tree *tree, const char *key)
++{
++	struct ex_tree *child = pactex_child(tree, key);
++	return child && child->is_leaf ? &child->leaf.value : NULL;
++}
++
++static float pactex_to_float(struct ex_value *v, float dflt)
++{
++	if (!v)
++		return dflt;
++	switch (v->type) {
++	case EX_INT:   return v->i;
++	case EX_FLOAT: return v->f;
++	default:       return dflt;
++	}
++}
++
++static int pactex_to_int(struct ex_value *v, int dflt)
++{
++	if (v && v->type == EX_INT)
++		return v->i;
++	return pactex_to_float(v, dflt);
++}
++
++static int pactex_int(struct ex_tree *tree, const char *key, int dflt)
++{
++	return pactex_to_int(pactex_value(tree, key), dflt);
++}
++
++static float pactex_float(struct ex_tree *tree, const char *key, float dflt)
++{
++	return pactex_to_float(pactex_value(tree, key), dflt);
++}
++
++// Returns a borrowed reference.
++static struct string *pactex_string(struct ex_tree *tree, const char *key)
++{
++	struct ex_value *v = pactex_value(tree, key);
++	return v && v->type == EX_STRING ? v->s : &EMPTY_STRING;
++}
++
++static struct ex_list *pactex_list(struct ex_tree *tree, const char *key)
++{
++	struct ex_value *v = pactex_value(tree, key);
++	return v && v->type == EX_LIST ? v->list : NULL;
++}
++
++static struct ex_value *pactex_item(struct ex_list *list, unsigned i)
++{
++	return list && i < list->nr_items ? &list->items[i].value : NULL;
++}
++
++static void pactex_ints(struct ex_tree *tree, const char *key, int *out, int count, int dflt)
++{
++	struct ex_list *list = pactex_list(tree, key);
++	for (int i = 0; i < count; i++)
++		out[i] = pactex_to_int(pactex_item(list, i), dflt);
++}
++
++static void pactex_floats(struct ex_tree *tree, const char *key, float *out, int count, float dflt)
++{
++	struct ex_list *list = pactex_list(tree, key);
++	for (int i = 0; i < count; i++)
++		out[i] = pactex_to_float(pactex_item(list, i), dflt);
++}
++
++// The strings are owned by the EX file. Empty names are dropped.
++static struct activity_names pactex_names(struct ex_tree *tree, const char *key)
++{
++	struct activity_names names = {0};
++	struct ex_list *list = pactex_list(tree, key);
++	if (!list)
++		return names;
++	names.values = xcalloc(list->nr_items, sizeof(*names.values));
++	for (unsigned i = 0; i < list->nr_items; i++) {
++		struct ex_value *v = &list->items[i].value;
++		if (v->type == EX_STRING && v->s->size)
++			names.values[names.count++] = v->s->text;
++	}
++	return names;
++}
++
++static SDL_Color pactex_color(struct ex_tree *tree, const char *key)
++{
++	int c[3];
++	pactex_ints(tree, key, c, 3, 0);
++	return (SDL_Color) { c[0], c[1], c[2], 255 };
++}
++
++static SDL_Rect pactex_surface(struct ex_tree *tree)
++{
++	int r[4];
++	pactex_ints(tree, "サーフェイスエリア", r, 4, 0);
++	return (SDL_Rect) { r[0], r[1], r[2], r[3] };
++}
++
++static void pactex_assign_string(struct string **dst, struct ex_tree *tree, const char *key)
++{
++	struct string *s = string_ref(pactex_string(tree, key));
++	free_string(*dst);
++	*dst = s;
++}
++
++static void pactex_font(struct ex_tree *tree, struct text_style *ts)
++{
++	ts->face = pactex_int(tree, "フォントタイプ", 0);
++	ts->size = pactex_int(tree, "フォントサイズ", 16);
++	ts->color = pactex_color(tree, "フォント色");
++	ts->bold_width = pactex_float(tree, "フォント太さ", 0.f);
++	text_style_set_edge_width(ts, pactex_float(tree, "フォント縁取り", 0.f));
++	ts->edge_color = pactex_color(tree, "フォント縁取り色");
++}
++
++static void pactex_sprite_cg(struct ex_tree *tree, struct parts *p, int state)
++{
++	activity_set_cg(p, state, pactex_string(tree, "ＣＧ名")->text);
++	p->sprite_deform = pactex_int(tree, "変形", 0);
++	activity_set_surface(p, state, pactex_surface(tree));
++}
++
++static void pactex_sprite_text(struct ex_tree *tree, struct parts *p, int state)
++{
++	struct ex_tree *deco = pactex_child(tree, "テキスト装飾");
++	struct parts_text *t = parts_get_text(p, state);
++	pactex_font(deco, &t->ts);
++	t->ts.weight = t->ts.bold_width * 1000;
++	t->ts.font_spacing = pactex_int(deco, "字間隔", 0);
++	t->line_space = pactex_int(deco, "行間隔", 0);
++	parts_text_append(p, t, pactex_string(tree, "テキスト"));
++	activity_set_surface(p, state, pactex_surface(tree));
++}
++
++static void pactex_sprite_numeral(struct ex_tree *tree, struct parts *p, int state)
++{
++	const int no = p->no, st = state + 1;
++	int w[12];
++	pactex_ints(tree, "幅リスト", w, 12, 0);
++	struct string *cg_name = pactex_string(tree, "ＣＧ名");
++	if (cg_name->size) {
++		// The digits are arranged horizontally in a single CG.
++		PE_SetNumeralLinkedCGNumberWidthWidthList(no, cg_name,
++				w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
++				w[9], w[10], w[11], st);
++	} else {
++		SDL_Color c = pactex_color(tree, "フォント色");
++		SDL_Color e = pactex_color(tree, "フォント縁取り色");
++		PE_SetNumeralFont(no, pactex_int(tree, "フォントタイプ", 0),
++				pactex_int(tree, "フォントサイズ", 16), c.r, c.g, c.b,
++				pactex_float(tree, "フォント太さ", 0.f), e.r, e.g, e.b,
++				pactex_float(tree, "フォント縁取り", 0.f), st);
++		PE_SetNumeralFullPitch(no, pactex_int(tree, "全角", 0), st);
++	}
++	PE_SetNumeralSpace(no, pactex_int(tree, "字間隔", 0), st);
++	PE_SetNumeralShowComma(no, pactex_int(tree, "コンマ表示", 0), st);
++	PE_SetNumeralLength(no, pactex_int(tree, "桁数", 0), st);
++	PE_SetNumeralNumber(no, pactex_int(tree, "数値", 0), st);
++	activity_set_surface(p, state, pactex_surface(tree));
++}
++
++static void pactex_sprite_construction(struct ex_tree *tree, struct parts *p, int state)
++{
++	struct parts_construction_process *cproc = parts_get_construction_process(p, state);
++	struct ex_tree *list = pactex_child(tree, "手順リスト");
++	for (unsigned i = 0; list && !list->is_leaf && i < list->nr_children; i++) {
++		struct ex_tree *step = &list->children[i];
++		int src[4], dst[6], c1[4];
++		pactex_ints(step, "元矩形", src, 4, 0);
++		pactex_ints(step, "先矩形", dst, 6, 0);
++		pactex_ints(step, "色１", c1, 4, 0);
++		SDL_Color font = pactex_color(step, "フォント色");
++		SDL_Color edge = pactex_color(step, "フォント縁取り色");
++		struct parts_cp_command cmd = {
++			.type = pactex_int(step, "コマンド", 0),
++			.interp_type = pactex_int(step, "補間タイプ", 0),
++			.sx = src[0], .sy = src[1], .sw = src[2], .sh = src[3],
++			.dx = dst[0], .dy = dst[1], .dx2 = dst[2], .dy2 = dst[3],
++			.dw = dst[4], .dh = dst[5],
++			.r = c1[0], .g = c1[1], .b = c1[2], .a = c1[3],
++			.char_space = pactex_int(step, "文字間隔", 0),
++			.line_space = pactex_int(step, "行間隔", 0),
++			.font_type = pactex_int(step, "フォントタイプ", 0),
++			.font_size = pactex_int(step, "フォントサイズ", 16),
++			.font_r = font.r, .font_g = font.g, .font_b = font.b,
++			.edge_r = edge.r, .edge_g = edge.g, .edge_b = edge.b,
++			.bold_weight = pactex_float(step, "フォント太さ", 0.f),
++			.edge_weight = pactex_float(step, "フォント縁取り", 0.f),
++			.full_size = pactex_int(step, "全体", 0),
++			.text = pactex_string(step, "テキスト"),
++			.cg_name = pactex_string(step, "ＣＧ名"),
++		};
++		PE_add_construct_process(p->no, state + 1, &cmd);
++	}
++	parts_build_construction_process(p, cproc);
++	activity_set_surface(p, state, pactex_surface(tree));
++}
++
++static void pactex_sprite_flat(struct ex_tree *tree, struct parts *p, int state)
++{
++	struct parts_flat *f = parts_get_flat(p, state);
++	struct string *name = pactex_string(tree, "フラット名");
++	if (name->size)
++		parts_flat_load(p, f, name);
++	f->update_speed_rate = pactex_float(tree, "FPS", 1.f);
++	activity_set_surface(p, state, pactex_surface(tree));
++}
++
++static bool pactex_sprite(struct ex_tree *info, struct parts *p)
++{
++	static const char *state_names[PARTS_NR_STATES] = {
++		"通常状態", "オンカーソル状態", "キーダウン状態"
++	};
++	for (int state = 0; state < PARTS_NR_STATES; state++) {
++		struct ex_tree *t = pactex_child(info, state_names[state]);
++		if (!t)
++			continue;
++		int type = pactex_int(t, "パーツタイプ", PACT_SPRITE_CG);
++		switch (type) {
++		case PACT_SPRITE_CG:           pactex_sprite_cg(t, p, state); break;
++		case PACT_SPRITE_TEXT:         pactex_sprite_text(t, p, state); break;
++		case PACT_SPRITE_NUMERAL:      pactex_sprite_numeral(t, p, state); break;
++		case PACT_SPRITE_CONSTRUCTION: pactex_sprite_construction(t, p, state); break;
++		case PACT_SPRITE_FLAT:         pactex_sprite_flat(t, p, state); break;
++		default:
++			WARNING("Unsupported sprite type %d", type);
++			return false;
++		}
++	}
++	return true;
++}
++
++static void pactex_button(struct ex_tree *info, struct parts *p, bool checkbox)
++{
++	struct parts_button *button = checkbox ? NULL : parts_get_button(p);
++	struct parts_checkbox *cb = checkbox ? parts_get_checkbox(p) : NULL;
++	struct parts_button_style *s = checkbox ? &cb->style : &button->style;
++	int size[2];
++	pactex_ints(info, "サイズ", size, 2, 0);
++	s->w = size[0];
++	s->h = size[1];
++	SDL_Color color = pactex_color(info, "ボタンの色");
++	s->r = color.r;
++	s->g = color.g;
++	s->b = color.b;
++	pactex_font(info, &s->font);
++	s->font.font_spacing = pactex_int(info, "文字間隔", 0);
++	pactex_assign_string(&s->cg_name, info, "ＣＧ名");
++	pactex_assign_string(&s->flat_name, info, "フラット名");
++	pactex_assign_string(&s->text, info, "テキスト");
++	s->text_align = pactex_int(info, "テキスト位置", 5);
++	s->line_space = pactex_int(info, "行間隔", 0);
++	if (checkbox) {
++		cb->checked = pactex_int(info, "チェック状態", 0);
++		cb->button_mode = pactex_int(info, "ボタンモード", 0);
++		parts_checkbox_rebuild(p);
++	} else {
++		button->enabled = pactex_int(info, "有効", 1);
++		parts_button_rebuild(p);
++	}
++}
++
++static void pactex_scrollbar(struct ex_tree *info, struct parts *p, bool horizontal)
++{
++	struct parts_scrollbar *s = parts_get_scrollbar(p, horizontal);
++	s->length = pactex_int(info, "長さ", 0);
++	s->thickness = pactex_int(info, "幅", 0);
++	s->leading = pactex_int(info, "前サイズ", 0);
++	s->trailing = pactex_int(info, "次サイズ", 0);
++	s->total_size = pactex_int(info, "全体スクロール量", 0);
++	s->view_size = pactex_int(info, "表示量", 0);
++	s->pos = pactex_int(info, "スクロール位置", 0);
++	s->rate = pactex_float(info, "スクロールレート", 0.f);
++	s->move_size = pactex_int(info, "ボタンクリック移動量", 0);
++	pactex_assign_string(&s->cg_name, info, "ＣＧ名");
++	parts_scrollbar_rebuild(p);
++}
++
++static void pactex_layoutbox(struct ex_tree *info, struct parts *p)
++{
++	struct parts_layoutbox *l = parts_get_layoutbox(p);
++	int padding[4];
++	pactex_ints(info, "パディング", padding, 4, 0);
++	l->layout_type = pactex_int(info, "レイアウトタイプ", 0);
++	l->wrap = pactex_int(info, "折り返し許可", 0);
++	l->wrap_size = pactex_float(info, "折り返しサイズ", 0.f);
++	l->align = pactex_int(info, "配置", 1);
++	l->padding_top = padding[0];
++	l->padding_bottom = padding[1];
++	l->padding_left = padding[2];
++	l->padding_right = padding[3];
++}
++
++static bool pactex_component(struct ex_tree *info, struct parts *p, struct activity_part *part)
++{
++	int type = pactex_int(info, "パーツタイプ", -1);
++	switch (type) {
++	case PACT_COMPONENT_BUTTON:
++	case PACT_COMPONENT_CHECKBOX:
++		pactex_button(info, p, type == PACT_COMPONENT_CHECKBOX);
++		return true;
++	case PACT_COMPONENT_VSCROLLBAR:
++	case PACT_COMPONENT_HSCROLLBAR:
++		pactex_scrollbar(info, p, type == PACT_COMPONENT_HSCROLLBAR);
++		return true;
++	case PACT_COMPONENT_MULTILINE_TEXT:
++		// not implemented
++		return true;
++	case PACT_COMPONENT_LAYOUTBOX:
++		pactex_layoutbox(info, p);
++		return true;
++	case PACT_COMPONENT_RADIOBOX:
++		parts_get_radiobox(p);
++		part->radio_members = pactex_names(info, "チェックボックスリスト");
++		return true;
++	case PACT_COMPONENT_SPRITE:
++		return pactex_sprite(info, p);
++	default:
++		WARNING("Unsupported component type %d", type);
++		return false;
++	}
++}
++
++static void pactex_common(struct ex_tree *tree, struct parts *p)
++{
++	float pos[3], scale[2], rot[3];
++	int add[3], mul[3], margin[4];
++	pactex_floats(tree, "座標", pos, 3, 0.f);
++	pactex_floats(tree, "拡大縮小", scale, 2, 1.f);
++	pactex_floats(tree, "回転", rot, 3, 0.f);
++	pactex_ints(tree, "加算色", add, 3, 0);
++	pactex_ints(tree, "乗算色", mul, 3, 255);
++	pactex_ints(tree, "マージン", margin, 4, 0);
++
++	p->local.pos.x = pos[0];
++	p->local.pos.y = pos[1];
++	p->local.z = pos[2];
++	p->origin_mode = pactex_int(tree, "原点座標モード", 1);
++	p->local.show = pactex_int(tree, "表示", 1);
++	p->message_window = pactex_int(tree, "メッセージウィンドウ表示連動", 0);
++	p->local.alpha = pactex_int(tree, "アルファ", 255);
++	p->local.add_color.r = add[0];
++	p->local.add_color.g = add[1];
++	p->local.add_color.b = add[2];
++	p->local.multiply_color.r = mul[0];
++	p->local.multiply_color.g = mul[1];
++	p->local.multiply_color.b = mul[2];
++	p->draw_filter = pactex_int(tree, "描画フィルタ", 0);
++	p->local.scale.x = scale[0];
++	p->local.scale.y = scale[1];
++	p->local.rotation.x = rot[0];
++	p->local.rotation.y = rot[1];
++	p->local.rotation.z = rot[2];
++	p->margin_top = margin[0];
++	p->margin_bottom = margin[1];
++	p->margin_left = margin[2];
++	p->margin_right = margin[3];
++	p->clickable = pactex_int(tree, "クリック許可", 0);
++	p->pass_cursor = pactex_int(tree, "オンカーソル透過", 0);
++	p->draggable = pactex_int(tree, "ドラッグ", 0);
++	PE_SetPartsSoundName(p->no, pactex_string(tree, "オンカーソル効果音"), 2);
++	PE_SetPartsSoundName(p->no, pactex_string(tree, "クリック効果音"), 3);
++}
++
++static int pactex_count_parts(struct ex_tree *tree)
++{
++	int count = 1;
++	struct ex_tree *children = pactex_child(tree, "子パーツ");
++	for (unsigned i = 0; children && !children->is_leaf && i < children->nr_children; i++)
++		count += pactex_count_parts(&children->children[i]);
++	return count;
++}
++
++static bool pactex_part(struct activity *a, struct ex_tree *tree)
++{
++	static const char *link_names[PACT_NR_LINKS] = {
++		[PACT_LINK_ALPHA_CLIPPER]  = "アルファクリッパー",
++		[PACT_LINK_ON_CURSOR_SHOW] = "オンカーソル表示連動",
++		[PACT_LINK_SCROLL_POS_X]   = "スクロールＸ座標連動",
++		[PACT_LINK_SCROLL_POS_Y]   = "スクロールＹ座標連動",
++		[PACT_LINK_SCROLL_ALPHA]   = "スクロールアルファ連動",
++		[PACT_LINK_CHECKBOX_SHOW]  = "チェックボックス表示連動",
++	};
++
++	struct activity_part *part = &a->parts[a->nr_parts++];
++	part->number = PE_GetFreeNumber();
++	part->name = tree->name->text;
++	part->children = pactex_names(tree, "子パーツリスト");
++	for (int i = 0; i < PACT_NR_LINKS; i++) {
++		struct string *link = pactex_string(tree, link_names[i]);
++		if (link->size)
++			part->links[i] = link->text;
++	}
++
++	struct parts *p = parts_get(part->number);
++	pactex_common(tree, p);
++	if (!pactex_component(pactex_child(tree, "種類別情報"), p, part))
++		return false;
++	parts_component_dirty(p);
++	parts_dirty(p);
++
++	if (pactex_list(tree, "遷移先")) {
++		struct activity_intent *intent = &a->intents[a->nr_intents++];
++		intent->name = part->name;
++		intent->destinations = pactex_names(tree, "遷移先");
++		intent->type = pactex_int(tree, "遷移方法", 0);
++	}
++
++	struct ex_tree *children = pactex_child(tree, "子パーツ");
++	for (unsigned i = 0; children && !children->is_leaf && i < children->nr_children; i++) {
++		if (!pactex_part(a, &children->children[i]))
++			return false;
++	}
++	return true;
++}
++
++static struct activity *activity_read_ex(const uint8_t *data, size_t size)
++{
++	struct ex *ex = ex_read(data, size);
++	if (!ex)
++		return NULL;
++
++	struct activity *a = xcalloc(1, sizeof(*a));
++	a->ex = ex;
++
++	char *tree_name = utf2sjis("アクティビティ", 0);
++	char *keys_name = utf2sjis("終了キー", 0);
++	struct ex_tree *root = pactex_child(ex_get_tree(ex, tree_name), "ルートパーツ");
++	struct ex_list *keys = ex_get_list(ex, keys_name);
++	free(tree_name);
++	free(keys_name);
++	if (!root)
++		goto error;
++
++	int count = pactex_count_parts(root);
++	a->parts = xcalloc(count, sizeof(*a->parts));
++	a->intents = xcalloc(count, sizeof(*a->intents));
++	if (!pactex_part(a, root) || !activity_restore_links(a))
++		goto error;
++
++	if (keys) {
++		a->end_keys = xcalloc(keys->nr_items, sizeof(*a->end_keys));
++		for (unsigned i = 0; i < keys->nr_items; i++)
++			a->end_keys[a->nr_end_keys++] = pactex_to_int(&keys->items[i].value, 0);
++	}
++	return a;
++error:
++	WARNING("Failed to load activity");
++	activity_free(a);
++	return NULL;
++}
++
+ static struct hash_table *activities;
+ 
+ static struct activity *activity_get(const char *name)
+@@ -867,7 +1345,9 @@ bool PE_activity_read_file(struct string *name, struct string *filename)
+ 	struct archive_data *data = asset_get_by_name(ASSET_PACT, filename->text, NULL);
+ 	if (!data)
+ 		return false;
+-	struct activity *a = activity_read_bytes(data->data, data->size);
++	struct activity *a = data->size > 4 && !memcmp(data->data, "HEAD", 4)
++		? activity_read_ex(data->data, data->size)
++		: activity_read_bytes(data->data, data->size);
+ 	archive_free_data(data);
+ 	if (!a)
+ 		return false;
+diff --git a/src/parts/construction.c b/src/parts/construction.c
+index 3473133..0be0de2 100644
+--- a/src/parts/construction.c
++++ b/src/parts/construction.c
+@@ -47,10 +47,13 @@ void parts_cp_op_free(struct parts_cp_op *op)
+ 		break;
+ 	case PARTS_CP_DRAW_CUT_CG:
+ 	case PARTS_CP_COPY_CUT_CG:
++	case PARTS_CP_ALPHA_BLEND_CUT_CG:
++	case PARTS_CP_COPY_CUT_CG_AMAP:
+ 		free_string(op->cut_cg.cg_name);
+ 		break;
+ 	case PARTS_CP_DRAW_TEXT:
+ 	case PARTS_CP_COPY_TEXT:
++	case PARTS_CP_ALPHA_BLEND_TEXT:
+ 		free_string(op->text.text);
+ 		break;
+ 	}
+@@ -370,6 +373,16 @@ bool PE_AddCopyTextToPartsConstructionProcess(int parts_no, int x, int y, struct
+ 			1.0f, 1.0f, 0.0f, true, state, PARTS_CP_COPY_TEXT);
+ }
+ 
++bool PE_AddAlphaBlendTextToPartsConstructionProcess(int parts_no, int x, int y, struct string *text,
++		int type, int size, int r, int g, int b, float bold_weight,
++		int edge_r, int edge_g, int edge_b, float edge_weight,
++		int char_space, int line_space, int state)
++{
++	return add_text_to_cproc(parts_no, x, y, text, type, size, r, g, b, bold_weight,
++			edge_r, edge_g, edge_b, edge_weight, char_space, line_space,
++			1.0f, 1.0f, 0.0f, true, state, PARTS_CP_ALPHA_BLEND_TEXT);
++}
++
+ bool PE_Parts_AddDrawTextToPartsConstructionProcess2(int parts_no, int x, int y,
+ 		struct string *text, int type, int size, int r, int g, int b,
+ 		float bold_weight, int edge_r, int edge_g, int edge_b, float edge_weight,
+@@ -461,6 +474,18 @@ void PE_add_construct_process(int parts_no, int state, const struct parts_cp_com
+ 				cmd->dx, cmd->dy, cmd->dw, cmd->dh, cmd->sx, cmd->sy, cmd->sw, cmd->sh,
+ 				cmd->interp_type, state);
+ 		break;
++	case PARTS_CP_CMD_CUT_CG_ALPHA_BLEND:
++	case PARTS_CP_CMD_CUT_CG_SCALE_ALPHA_BLEND:
++		add_cut_cg(parts_no, PARTS_CP_ALPHA_BLEND_CUT_CG, cmd->cg_name,
++				cmd->dx, cmd->dy, cmd->dw, cmd->dh, cmd->sx, cmd->sy, cmd->sw, cmd->sh,
++				cmd->interp_type, cmd->type == PARTS_CP_CMD_CUT_CG_SCALE_ALPHA_BLEND, state);
++		break;
++	case PARTS_CP_CMD_CUT_CG_ONLY_ALPHA:
++	case PARTS_CP_CMD_CUT_CG_SCALE_ONLY_ALPHA:
++		add_cut_cg(parts_no, PARTS_CP_COPY_CUT_CG_AMAP, cmd->cg_name,
++				cmd->dx, cmd->dy, cmd->dw, cmd->dh, cmd->sx, cmd->sy, cmd->sw, cmd->sh,
++				cmd->interp_type, cmd->type == PARTS_CP_CMD_CUT_CG_SCALE_ONLY_ALPHA, state);
++		break;
+ 	case PARTS_CP_CMD_GRAY_FILTER:
+ 		PE_AddGrayFilterToPartsConstructionProcess(parts_no,
+ 				cmd->dx, cmd->dy, cmd->dw, cmd->dh, cmd->full_size, state);
+@@ -580,27 +605,11 @@ static bool build_draw_line(struct parts_construction_process *cproc, struct par
+ 	return true;
+ }
+ 
+-static bool build_draw_cut_cg(struct parts_construction_process *cproc, struct parts_cp_cut_cg *op)
+-{
+-	if (!cproc->common.texture.handle)
+-		return false;
+-	if (op->sw <= 0 || op->sh <= 0)
+-		return false;
+-
+-	struct cg *cg = asset_cg_load_by_name(op->cg_name->text, NULL);
+-	assert(cg);
+-
+-	Texture src;
+-	gfx_init_texture_with_cg(&src, cg);
+-	cg_free(cg);
+-
+-	gfx_copy_stretch_blend_amap(&cproc->common.texture, op->dx, op->dy, op->dw, op->dh,
+-			&src, op->sx, op->sy, op->sw, op->sh);
+-	gfx_delete_texture(&src);
+-	return true;
+-}
++typedef void (*cut_cg_fun)(Texture *dst, int dx, int dy, int dw, int dh,
++		Texture *src, int sx, int sy, int sw, int sh);
+ 
+-static bool build_copy_cut_cg(struct parts_construction_process *cproc, struct parts_cp_cut_cg *op)
++static bool build_cut_cg(struct parts_construction_process *cproc, struct parts_cp_cut_cg *op,
++		cut_cg_fun draw)
+ {
+ 	if (!cproc->common.texture.handle)
+ 		return false;
+@@ -608,13 +617,16 @@ static bool build_copy_cut_cg(struct parts_construction_process *cproc, struct p
+ 		return false;
+ 
+ 	struct cg *cg = asset_cg_load_by_name(op->cg_name->text, NULL);
+-	assert(cg);
++	if (!cg) {
++		WARNING("Failed to load CG: %s", display_sjis0(op->cg_name->text));
++		return false;
++	}
+ 
+ 	Texture src;
+ 	gfx_init_texture_with_cg(&src, cg);
+ 	cg_free(cg);
+ 
+-	gfx_copy_stretch_with_alpha_map(&cproc->common.texture, op->dx, op->dy, op->dw, op->dh,
++	draw(&cproc->common.texture, op->dx, op->dy, op->dw, op->dh,
+ 			&src, op->sx, op->sy, op->sw, op->sh);
+ 	gfx_delete_texture(&src);
+ 	return true;
+@@ -663,6 +675,23 @@ static bool build_copy_text(struct parts_construction_process *cproc, struct par
+ 	return true;
+ }
+ 
++static bool build_alpha_blend_text(struct parts_construction_process *cproc,
++		struct parts_cp_text *op)
++{
++	if (!cproc->common.texture.handle)
++		return false;
++	// Render the text to a transparent layer, then composite it.
++	struct parts_construction_process layer = {0};
++	int w = cproc->common.texture.w;
++	int h = cproc->common.texture.h;
++	gfx_init_texture_rgba(&layer.common.texture, w, h, (SDL_Color){ 0, 0, 0, 0 });
++	build_text(&layer, op, false);
++	gfx_copy_stretch_alpha_blend(&cproc->common.texture, 0, 0, w, h,
++			&layer.common.texture, 0, 0, w, h);
++	gfx_delete_texture(&layer.common.texture);
++	return true;
++}
++
+ static bool build_gray_filter(struct parts_construction_process *cproc, struct parts_cp_filter *op)
+ {
+ 	if (!cproc->common.texture.handle)
+@@ -701,13 +730,19 @@ static bool build_op(struct parts *parts, struct parts_construction_process *cpr
+ 	case PARTS_CP_DRAW_LINE:
+ 		return build_draw_line(cproc, &op->line);
+ 	case PARTS_CP_DRAW_CUT_CG:
+-		return build_draw_cut_cg(cproc, &op->cut_cg);
++		return build_cut_cg(cproc, &op->cut_cg, gfx_copy_stretch_blend_amap);
+ 	case PARTS_CP_COPY_CUT_CG:
+-		return build_copy_cut_cg(cproc, &op->cut_cg);
++		return build_cut_cg(cproc, &op->cut_cg, gfx_copy_stretch_with_alpha_map);
++	case PARTS_CP_ALPHA_BLEND_CUT_CG:
++		return build_cut_cg(cproc, &op->cut_cg, gfx_copy_stretch_alpha_blend);
++	case PARTS_CP_COPY_CUT_CG_AMAP:
++		return build_cut_cg(cproc, &op->cut_cg, gfx_copy_stretch_amap);
+ 	case PARTS_CP_DRAW_TEXT:
+ 		return build_draw_text(cproc, &op->text);
+ 	case PARTS_CP_COPY_TEXT:
+ 		return build_copy_text(cproc, &op->text);
++	case PARTS_CP_ALPHA_BLEND_TEXT:
++		return build_alpha_blend_text(cproc, &op->text);
+ 	case PARTS_CP_GRAY_FILTER:
+ 		return build_gray_filter(cproc, &op->filter);
+ 	}
+diff --git a/src/parts/debug.c b/src/parts/debug.c
+index 3502b46..ddc4bdf 100644
+--- a/src/parts/debug.c
++++ b/src/parts/debug.c
+@@ -119,6 +119,9 @@ static void parts_construction_process_to_json(struct parts_construction_process
+ 		[PARTS_CP_COPY_TEXT] = "copy_text",
+ 		[PARTS_CP_GRAY_FILTER] = "gray_filter",
+ 		[PARTS_CP_DRAW_LINE] = "draw_line",
++		[PARTS_CP_ALPHA_BLEND_CUT_CG] = "alpha_blend_cut_cg",
++		[PARTS_CP_COPY_CUT_CG_AMAP] = "copy_cut_cg_amap",
++		[PARTS_CP_ALPHA_BLEND_TEXT] = "alpha_blend_text",
+ 	};
+ 
+ 	cJSON *ops, *tmp;
+@@ -175,6 +178,8 @@ static void parts_construction_process_to_json(struct parts_construction_process
+ 			break;
+ 		case PARTS_CP_DRAW_CUT_CG:
+ 		case PARTS_CP_COPY_CUT_CG:
++		case PARTS_CP_ALPHA_BLEND_CUT_CG:
++		case PARTS_CP_COPY_CUT_CG_AMAP:
+ 			cJSON_AddSjisToObject(obj, "name", op->cut_cg.cg_name->text);
+ 			cJSON_AddItemToObjectCS(obj, "dst", tmp = cJSON_CreateObject());
+ 			cJSON_AddNumberToObject(tmp, "x", op->cut_cg.dx);
+@@ -190,6 +195,7 @@ static void parts_construction_process_to_json(struct parts_construction_process
+ 			break;
+ 		case PARTS_CP_DRAW_TEXT:
+ 		case PARTS_CP_COPY_TEXT:
++		case PARTS_CP_ALPHA_BLEND_TEXT:
+ 			cJSON_AddSjisToObject(obj, "text", op->text.text->text);
+ 			cJSON_AddItemToObjectCS(obj, "pos", tmp = cJSON_CreateObject());
+ 			cJSON_AddNumberToObject(tmp, "x", op->text.x);
+@@ -623,6 +629,15 @@ static void parts_list_print(struct parts *parts, int indent)
+ 			case PARTS_CP_DRAW_LINE:
+ 				sys_message(" draw-line");
+ 				break;
++			case PARTS_CP_ALPHA_BLEND_CUT_CG:
++				sys_message(" alpha-blend-cut-cg");
++				break;
++			case PARTS_CP_COPY_CUT_CG_AMAP:
++				sys_message(" copy-cut-cg-amap");
++				break;
++			case PARTS_CP_ALPHA_BLEND_TEXT:
++				sys_message(" alpha-blend-text");
++				break;
+ 			}
+ 		}
+ 		sys_message(")");
+diff --git a/src/parts/parts_internal.h b/src/parts/parts_internal.h
+index b4dc385..7b797bc 100644
+--- a/src/parts/parts_internal.h
++++ b/src/parts/parts_internal.h
+@@ -207,7 +207,10 @@ enum parts_cp_op_type {
+ 	PARTS_CP_GRAY_FILTER,
+ 	PARTS_CP_FILL_WITH_ALPHA,
+ 	PARTS_CP_DRAW_LINE,
+-#define PARTS_NR_CP_TYPES (PARTS_CP_DRAW_LINE+1)
++	PARTS_CP_ALPHA_BLEND_CUT_CG,
++	PARTS_CP_COPY_CUT_CG_AMAP,
++	PARTS_CP_ALPHA_BLEND_TEXT,
++#define PARTS_NR_CP_TYPES (PARTS_CP_ALPHA_BLEND_TEXT+1)
+ };
+ 
+ struct parts_cp_create {
+diff --git a/src/parts/save.c b/src/parts/save.c
+index 88d3dfb..0882515 100644
+--- a/src/parts/save.c
++++ b/src/parts/save.c
+@@ -241,6 +241,8 @@ static void save_parts_cp_op(struct iarray_writer *w, struct parts_cp_op *op)
+ 		break;
+ 	case PARTS_CP_DRAW_CUT_CG:
+ 	case PARTS_CP_COPY_CUT_CG:
++	case PARTS_CP_ALPHA_BLEND_CUT_CG:
++	case PARTS_CP_COPY_CUT_CG_AMAP:
+ 		iarray_write_string(w, op->cut_cg.cg_name);
+ 		iarray_write(w, op->cut_cg.dx);
+ 		iarray_write(w, op->cut_cg.dy);
+@@ -254,6 +256,7 @@ static void save_parts_cp_op(struct iarray_writer *w, struct parts_cp_op *op)
+ 		break;
+ 	case PARTS_CP_DRAW_TEXT:
+ 	case PARTS_CP_COPY_TEXT:
++	case PARTS_CP_ALPHA_BLEND_TEXT:
+ 		iarray_write_string(w, op->text.text);
+ 		iarray_write(w, op->text.x);
+ 		iarray_write(w, op->text.y);
+@@ -326,6 +329,8 @@ static struct parts_cp_op *load_parts_cp_op(struct iarray_reader *r, int version
+ 		break;
+ 	case PARTS_CP_DRAW_CUT_CG:
+ 	case PARTS_CP_COPY_CUT_CG:
++	case PARTS_CP_ALPHA_BLEND_CUT_CG:
++	case PARTS_CP_COPY_CUT_CG_AMAP:
+ 		op->cut_cg.cg_name = load_cp_cg_name(r, version);
+ 		op->cut_cg.dx = iarray_read(r);
+ 		op->cut_cg.dy = iarray_read(r);
+@@ -339,6 +344,7 @@ static struct parts_cp_op *load_parts_cp_op(struct iarray_reader *r, int version
+ 		break;
+ 	case PARTS_CP_DRAW_TEXT:
+ 	case PARTS_CP_COPY_TEXT:
++	case PARTS_CP_ALPHA_BLEND_TEXT:
+ 		op->text.text = iarray_read_string(r);
+ 		op->text.x = iarray_read(r);
+ 		op->text.y = iarray_read(r);
+diff --git a/src/text.c b/src/text.c
+index 11b61f2..0c31648 100644
+--- a/src/text.c
++++ b/src/text.c
+@@ -41,7 +41,7 @@
+ #define DEFAULT_FONT_GOTHIC "fonts/VL-Gothic-Regular.ttf"
+ #define DEFAULT_FONT_MINCHO "fonts/HanaMinA.ttf"
+ 
+-#define MAX_FNL_FONTS 32
++#define MAX_FNL_FONTS 256
+ struct font *font_ttf[2] = {0};
+ struct font *font_fnl[MAX_FNL_FONTS] = {0};
+ 
+-- 
+2.43.0
+

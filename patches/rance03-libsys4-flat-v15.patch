@@ -1,0 +1,112 @@
+From beec8159f1c177677167bfa7098a24dd731fb5c4 Mon Sep 17 00:00:00 2001
+From: Rance03_port <rance03@localhost>
+Date: Sun, 27 Dec 2026 02:56:58 -0300
+Subject: [PATCH] flat: Support version 15 files used by Rance 03
+
+- Version 15 files may store one key per frame, without a key count
+- Decode stop motion/emitter payloads that are encoded even though the
+  file has no ELNA section (English version of Rance 03)
+---
+ src/flat.c | 43 ++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/src/flat.c b/src/flat.c
+index 30a52e6..3049a1d 100644
+--- a/src/flat.c
++++ b/src/flat.c
+@@ -47,11 +47,11 @@ static void free_timeline(struct flat_timeline *tl)
+ 	switch (tl->type) {
+ 		case FLAT_TIMELINE_GRAPHIC:
+ 			if (tl->graphic.keys) {
+-				// v < 15
++				// one key per frame
+ 				free(tl->graphic.keys);
+ 			}
+ 			if (tl->graphic.frames) {
+-				// v >= 15
++				// key count per frame
+ 				for (size_t i = 0; i < tl->frame_count; i++) {
+ 					free(tl->graphic.frames[i].keys);
+ 				}
+@@ -203,6 +203,21 @@ static size_t graphic_key_data_size(const int version)
+ 	return sz;
+ }
+ 
++/*
++ * Both layouts exist among version 15 files: Rance 03 stores exactly one key
++ * per frame, as earlier versions do. In that case the timeline starts with the
++ * X position (float), which can't be mistaken for a plausible key count.
++ */
++static bool has_frame_key_counts(struct buffer *r, const int version)
++{
++	if (version != 15)
++		return version > 15;
++	if (buffer_remaining(r) < 4)
++		return false;
++	uint32_t n = LittleEndian_getDW(buffer_data(r), 0);
++	return n > 0 && n < 0x10000;
++}
++
+ static void read_graphic_tl(struct flat_timeline *tl, struct buffer *r, const int version)
+ {
+ 	if (tl->frame_count <= 0) {
+@@ -216,13 +231,13 @@ static void read_graphic_tl(struct flat_timeline *tl, struct buffer *r, const in
+ 
+ 	const size_t ksz = graphic_key_data_size(version);
+ 
+-	if (version < 15) {
++	if (!has_frame_key_counts(r, version)) {
+ 		tl->graphic.count = tl->frame_count;
+ 		tl->graphic.keys = xcalloc(tl->graphic.count, sizeof *tl->graphic.keys);
+ 
+ 		for (size_t i = 0; i < tl->graphic.count; i++) {
+ 			if (buffer_remaining(r) < ksz) {
+-				WARNING("Not enough data for graphic key %zu/%d (v<15)", i, tl->frame_count);
++				WARNING("Not enough data for graphic key %zu/%d", i, tl->frame_count);
+ 				tl->graphic.count = i;
+ 				break;
+ 			}
+@@ -487,6 +502,20 @@ static void parse_emitter(struct buffer *r, struct flat_emitter *em, int version
+ }
+ 
+ 
++/*
++ * The payload of stop motion and emitter libraries is encoded in ELNA files.
++ * Some files in the English version of Rance 03 have an encoded payload but no
++ * ELNA section, so check that the string at the start has a sane length.
++ */
++static bool is_payload_encoded(struct flat *fl, struct buffer *r)
++{
++	if (fl->elna.present || buffer_remaining(r) < 4)
++		return fl->elna.present;
++	uint32_t len = LittleEndian_getDW(buffer_data(r), 0);
++	size_t max = buffer_remaining(r) - 4;
++	return len > max && (len ^ 0x55555555) <= max;
++}
++
+ static bool parse_library(struct flat *fl, struct flat_library *lib, struct buffer *r)
+ {
+ 	lib->off = fl->libl.off + 8 + r->index;
+@@ -524,8 +553,8 @@ static bool parse_library(struct flat *fl, struct flat_library *lib, struct buff
+ 	struct buffer r_payload;
+ 	buffer_init(&r_payload, buffer_data(r), lib->size);
+ 
+-	if (fl->elna.present &&
+-	(lib->type == FLAT_LIB_STOP_MOTION || lib->type == FLAT_LIB_EMITTER)) {
++	if ((lib->type == FLAT_LIB_STOP_MOTION || lib->type == FLAT_LIB_EMITTER) &&
++	    is_payload_encoded(fl, &r_payload)) {
+ 		if (buffer_remaining(&r_payload) < lib->size) {
+ 			ERROR("Invalid ELNA string size %d", lib->size);
+ 		}
+@@ -809,7 +838,7 @@ static void write_graphic_key(struct buffer *b, const struct flat_key_data_graph
+ 
+ static void write_graphic_tl(struct buffer *b, const struct flat_timeline *tl, int version)
+ {
+-	if (version < 15) {
++	if (!tl->graphic.frames) {
+ 		for (size_t i = 0; i < tl->graphic.count; i++)
+ 			write_graphic_key(b, &tl->graphic.keys[i], version);
+ 		return;
+-- 
+2.43.0
+

@@ -1,0 +1,45 @@
+From 278c943c1a520aefe8d1a4ff2a2be152c5f3d7df Mon Sep 17 00:00:00 2001
+From: Rance03_port <rance03@localhost>
+Date: Sun, 27 Dec 2026 02:56:58 -0300
+Subject: [PATCH] SystemService: Return the string Rance 03 expects from
+ GetGameTitle
+
+The game's main() loops forever unless GetGameTitle returns the string
+embedded in the original executable. As with Rance 01 and Rance 9, return
+it as is.
+---
+ src/hll/SystemService.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/hll/SystemService.c b/src/hll/SystemService.c
+index dbe6e58..237a96c 100644
+--- a/src/hll/SystemService.c
++++ b/src/hll/SystemService.c
+@@ -534,6 +534,15 @@ static void SystemService_Rance96161988(struct string **text) {
+ 	*text = cstr_to_string("=Rance99/RANCE99=");
+ }
+ 
++// Rance 03. Despite the name, this is not the title of the game: main() loops
++// until it gets the string that is embedded in the original executable.
++static void SystemService_GetGameTitle(struct string **text)
++{
++	if (*text)
++		free_string(*text);
++	*text = cstr_to_string("4aluoi@64sdfg354di87sd6f5g4s8e46zd5f4gs987gas.2f1");
++}
++
+ // Pascha3 Plus Contents
+ static void SystemService_XXX(struct string **text) {
+ 	*text = cstr_to_string("FORMAT HDD ERASE 578205024758284076520478254092784789752384758204687293");
+@@ -569,7 +578,7 @@ HLL_LIBRARY(SystemService,
+ 	    HLL_EXPORT(SetMixerMute, mixer_set_mute),
+ 	    HLL_EXPORT(GetGameVersion, SystemService_GetGameVersion),
+ 	    HLL_EXPORT(GetGameName, SystemService_GetGameName),
+-	    HLL_EXPORT(GetGameTitle, SystemService_GetGameName),
++	    HLL_EXPORT(GetGameTitle, SystemService_GetGameTitle),
+ 	    HLL_EXPORT(AddURLMenu, SystemService_AddURLMenu),
+ 	    HLL_EXPORT(IsFullScreen, SystemService_IsFullScreen),
+ 	    HLL_EXPORT(ChangeNormalScreen, SystemService_ChangeNormalScreen),
+-- 
+2.43.0
+
