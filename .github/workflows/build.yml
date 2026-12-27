@@ -16,21 +16,22 @@ jobs:
     - name: Install Deps
       run: sudo apt install ninja-build
 
+    - name: Apply Rance 03 patches
+      run: |
+        git -C xsystem4 apply "$PWD/patches/rance03-engine-work.patch"
+        git -C xsystem4 apply "$PWD/patches/rance03-startup-check.patch"
+        git -C xsystem4/subprojects/libsys4 apply "$PWD/patches/rance03-libsys4-flat-v15.patch"
+
     - name: Native Build
       run: ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME ./build-shared-libs.sh
 
     - name: App Build
       run: |
         cd project
-        echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > keystore.jks
-        JAVA_HOME=$JAVA_HOME_17_X64 ./gradlew assembleRelease
-      env:
-        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        JAVA_HOME=$JAVA_HOME_17_X64 ./gradlew assembleDebug
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
-        path: project/app/build/outputs/apk/release/app-release.apk
+        path: project/app/build/outputs/apk/debug/app-debug.apk
         archive: false
